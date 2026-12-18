@@ -1,6 +1,8 @@
 //! The `tools` command group: add/delete/push/pull. Ports v0's
 //! `src/tools/`. Tool configs are stored as raw wire JSON and pushed
-//! verbatim (create/update wrap them as `{"tool_config": ...}`).
+//! verbatim (create wraps them as `{"tool_config": ...}`; update also
+//! forwards any existing server-side `response_mocks` so the API does not
+//! clear them).
 
 use std::path::Path;
 
@@ -379,17 +381,34 @@ fn handle_push(matches: &clap::ArgMatches, ctx: &AppContext) -> Result<(), CliEr
                     failed += 1;
                 }
             },
-            Some(id) => match api::update_tool(ctx, id, &tool_config) {
-                Ok(response) => {
-                    println!("Updated tool {name} (ID: {id})");
-                    verify::verify_tool_push(&name, &tool_config, &response);
-                    changes_made = true;
-                }
-                Err(e) => {
-                    println!("Error processing {name}: {e}");
+            Some(id) => {
+                let existing = match api::get_tool(ctx, id) {
+                    Ok(tool) => tool,
+                    Err(e) => {
+                        println!("Error fetching existing tool {name}: {e}");
+                        failed += 1;
+                        continue;
+                    }
+                };
+                if !existing.get("tool_config").is_some_and(Value::is_object) {
+                    println!(
+                        "Error fetching existing tool {name}: unexpected response format (missing tool_config object)"
+                    );
                     failed += 1;
+                    continue;
                 }
-            },
+                match api::update_tool(ctx, id, &tool_config, existing.get("response_mocks")) {
+                    Ok(response) => {
+                        println!("Updated tool {name} (ID: {id})");
+                        verify::verify_tool_push(&name, &tool_config, &response);
+                        changes_made = true;
+                    }
+                    Err(e) => {
+                        println!("Error processing {name}: {e}");
+                        failed += 1;
+                    }
+                }
+            }
         }
     }
 
